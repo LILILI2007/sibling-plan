@@ -40,7 +40,35 @@ def available(root, parts, names):
             return False
 
 
-def plan(root, selected, renames=(), destination=None):
+def declared_folder(lines, source):
+    try:
+        import yaml
+    except ImportError:
+        raise ValueError("--declared-names requires PyYAML 6") from None
+    error = f"Unsupported front matter in {source}/SKILL.md; use --rename for this source"
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError(error)
+    header = "\n".join(lines[1:lines.index("---", 1)])
+    try:
+        root = yaml.compose(header, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        raise ValueError(error) from None
+    if not isinstance(root, yaml.MappingNode):
+        raise ValueError(error)
+    names = [v for k, v in root.value if k.value == "name"]
+    if (len(names) != 1 or not isinstance(names[0], yaml.ScalarNode)
+            or names[0].tag != "tag:yaml.org,2002:str"):
+        raise ValueError(error)
+    raw = names[0].value
+    if not re.fullmatch(r"[A-Za-z0-9_. -]+", raw):
+        raise ValueError(error)
+    folder = re.sub(r"[ -]+", "-", raw.lower()).strip(".-")
+    if len(folder) > 255 or not re.search("[a-z0-9]", folder):
+        raise ValueError(error)
+    return folder
+
+
+def plan(root, selected, renames=(), destination=None, declared_names=False):
     root = Path(root).resolve(strict=True)
 
     @lru_cache(maxsize=256)
@@ -67,7 +95,10 @@ def plan(root, selected, renames=(), destination=None):
             raw = stream.read(LIMIT + 1)
         if len(raw) > LIMIT:
             raise ValueError(f"{name}/SKILL.md exceeds 2 MiB")
-        for number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+        lines = raw.decode("utf-8-sig").splitlines()
+        if declared_names and name not in mapping:
+            mapping[name] = declared_folder(lines, name)
+        for number, line in enumerate(lines, 1):
             for match in REF.finditer(line):
                 target, path = match.groups()
                 if path.endswith("."):
@@ -83,14 +114,17 @@ def plan(root, selected, renames=(), destination=None):
                         queue.append(target)
                     if not available(root, parts, names):
                         issue = "missing-file"
-                    elif mapping.get(target, target) != target:
-                        issue = "renamed"
                     elif target not in chosen:
                         issue = "not-selected"
                     else:
                         issue = None
                 edges.append(dict(source=name, line=number, target=target, path=path, issue=issue))
 
+    # A target's declared name may only become known later in the traversal.
+    for edge in edges:
+        target = edge["target"]
+        if edge["issue"] in (None, "not-selected") and mapping.get(target, target) != target:
+            edge["issue"] = "renamed"
     destinations = {}
     for name in sorted(parent):
         dest = mapping.get(name, name)
@@ -102,6 +136,7 @@ def plan(root, selected, renames=(), destination=None):
                 occupied.append(dict(source=source, destination=mapping.get(source, source),
                                      existing=existing))
     return dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)), occupied=occupied,
+                destinations={name: mapping.get(name, name) for name in sorted(parent)},
                 via=parent, references=edges,
                 collisions=[items for items in destinations.values() if len(items) > 1])
 
@@ -112,10 +147,12 @@ def main():
     parser.add_argument("skills", nargs="+")
     parser.add_argument("--rename", action="append", default=[], metavar="OLD=NEW")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--declared-names", action="store_true",
+                        help="Model folder names from YAML front matter (requires PyYAML)")
     parser.add_argument("--destination", type=Path, help="Check names in an existing folder")
     args = parser.parse_args()
     try:
-        report = plan(args.root, args.skills, args.rename, args.destination)
+        report = plan(args.root, args.skills, args.rename, args.destination, args.declared_names)
     except (ValueError, OSError, RuntimeError) as exc:
         print("Cannot plan:", ascii(str(exc)), file=sys.stderr)
         return 2
@@ -124,6 +161,10 @@ def main():
         print(json.dumps(report, indent=2))
     else:
         print("Candidate additions:", ", ".join(report["candidates"]) or "(none)")
+        if args.declared_names:
+            for source, target in report["destinations"].items():
+                if source != target:
+                    print("Planned name:", source, "->", target)
         for candidate in report["candidates"]:
             print(" ", candidate, "via", report["via"][candidate])
         for group in report["collisions"]:

@@ -1,4 +1,5 @@
 import json
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -56,6 +57,37 @@ class Tests(unittest.TestCase):
         for dest in [folder / "SKILL.md", folder / "absent"]:
             self.assertEqual(self.cli("a", "--destination", dest).returncode, 2)
         self.assertFalse((folder / "absent").exists())
+
+    @unittest.skipUnless(importlib.util.find_spec("yaml"), "optional PyYAML")
+    def test_declared_chain(self):
+        self.add("a", "---\nname: a\n---\n../b/SKILL.md")
+        self.add("b", "\ufeff---\nname: 'Shared  Docs' # comment\n---\n../a/SKILL.md")
+        dest = self.root / "dest"
+        dest.mkdir()
+        (dest / "shared-docs").touch()
+        result = self.cli("a", "--declared-names", "--destination", dest, "--json")
+        self.assertEqual(result.returncode, 1)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["destinations"], {"a": "a", "b": "shared-docs"})
+        self.assertEqual(data["references"][0]["issue"], "renamed")
+        self.assertEqual(data["occupied"][0]["source"], "b")
+        self.assertEqual(self.cli("a", "b", "--declared-names", "--rename", "b=b").returncode, 0)
+
+    @unittest.skipUnless(importlib.util.find_spec("yaml"), "optional PyYAML")
+    def test_declared_collision(self):
+        self.add("a", "---\nname: Test-Docs\n---")
+        self.add("b", "---\nname: test docs\n---")
+        result = self.cli("a", "b", "--declared-names")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"Destination collision: a, b", result.stdout)
+
+    @unittest.skipUnless(importlib.util.find_spec("yaml"), "optional PyYAML")
+    def test_invalid_headers(self):
+        for i, text in enumerate(["", "name: []", "name: a\nname: b", "name: ../x",
+                                  "name: [", "name: null", "name: '...'"]):
+            self.add(str(i), "---\n" + text + "\n---")
+            with self.assertRaises(ValueError):
+                plan(self.root, [str(i)], declared_names=True)
 
     def test_cycle(self):
         self.add("a", "\ufeffSee\n[b](../b/SKILL.md#usage)")

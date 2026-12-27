@@ -51,6 +51,33 @@ python sibling_plan.py ./skills write-docs review-docs --json
 - **collisions** lists source groups whose proposed destination names
   match after case folding, including candidate additions.
 
+### Preview folder names from skill metadata
+
+If your installer uses the YAML name instead of the source directory,
+install the optional dependency in your virtual environment and try:
+
+```sh
+python -m pip install "PyYAML>=6,<7"
+python sibling_plan.py examples report common --declared-names --json
+```
+
+In a scratch copy, change `name: common` to `name: Shared Docs` in
+`examples/common/SKILL.md`. Run the check again. The proposed folder is
+`shared-docs`, so the link from report to common is flagged as renamed.
+Add `--rename common=common` to simulate preserving the original folder.
+An explicit mapping supplies the final spelling and bypasses header
+parsing for that source. The preview also covers indirect candidates.
+
+This models a subset of [Skills CLI folder naming](https://github.com/vercel-labs/skills/blob/cf40f6eb937e8ec9212250622e95d59b276f6802/src/skills/sanitize.ts).
+Start with a YAML mapping between two exact `---` lines. Provide one
+top-level string name using ASCII letters, digits, spaces, dots, hyphens
+or underscores. Quote YAML booleans and numbers. Names are lowercased,
+runs of spaces and hyphens become one hyphen, and leading and trailing
+dots and hyphens are removed. Results must contain a letter or digit
+and fit in 255 characters. Unsupported names or missing headers cause
+exit 2. Use explicit mappings for other naming conventions. Single-file
+installations and nested categories are outside this model.
+
 ### Check an existing installation
 
 ```sh
@@ -67,7 +94,8 @@ open those entries or determine whether an update would be safe.
 Review matches even on case-sensitive systems. Nothing is overwritten.
 Missing or unreadable destinations cause exit 2.
 
-JSON includes selected names, candidates, collisions, references, via
+JSON includes selected names, candidates, destinations (source to folder),
+collisions, references, via
 and occupied. Each occupied match records the source, planned destination
 name and existing name. Candidates are included. Without --destination,
 occupied is empty and existing names are not checked.
@@ -81,7 +109,7 @@ Exit 0 means no flagged references, collisions or occupied names, 1 means review
 ## Limits
 
 This models copying whole sibling folders into a flat destination.
-It does not inspect installer behavior, YAML names, installed contents
+It does not inspect installer behavior, installed contents
 or ignore rules. It scans literal paths like `../common/data/guide.md`
 in UTF-8 SKILL.md files up to 2 MiB each, including examples, front matter
 and optional links. An occurrence does not prove a required dependency.
@@ -95,5 +123,6 @@ Use a trusted, stable source tree. Symbolic links and Windows reparse
 points encountered below the supplied root on checked paths stop the scan.
 Reports contain local names and errors may include paths.
 
-Run `python -m unittest -v` in the extracted directory. Tested on Windows.
+Run `python -m unittest -v` in the extracted directory. Tests for
+declared names skip without PyYAML. Tested on Windows.
 MIT license.
