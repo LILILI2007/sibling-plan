@@ -1,0 +1,131 @@
+"""Review relative sibling references before copying selected agent skills."""
+import argparse
+from collections import deque
+from functools import lru_cache
+import json
+from pathlib import Path
+import re
+import stat
+import sys
+
+
+NAME = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+REF = re.compile(r"(?<![\w./\\:-])\.\./(" + NAME + r")/(" + NAME +
+                 r"(?:/" + NAME + r")*)(?=$|[\s\]>'\x22\x60,;#)])")
+LIMIT = 2 * 1024 * 1024
+
+
+def validate(name):
+    if not re.fullmatch(NAME, name) or name.endswith("."):
+        raise ValueError(f"Unsupported folder name {name!r}")
+    return name
+
+
+def available(root, parts, names):
+    path = root
+    for i, part in enumerate(parts):
+        if part not in names(path):
+            return False
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0)
+                                        & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"Linked path requires manual review: {path}")
+        if i == len(parts) - 1:
+            return stat.S_ISREG(info.st_mode)
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+
+
+def plan(root, selected, renames=()):
+    root = Path(root).resolve(strict=True)
+
+    @lru_cache(maxsize=256)
+    def names(folder):
+        return {p.name for p in folder.iterdir()}
+
+    chosen = sorted(set(map(validate, selected)))
+    mapping = {}
+    for spec in renames:
+        old, _, new = spec.partition("=")
+        if validate(old) in mapping:
+            raise ValueError(f"Repeated mapping for {old}")
+        mapping[old] = validate(new)
+    for name in chosen + sorted(mapping):
+        if not available(root, [name, "SKILL.md"], names):
+            raise ValueError(f"No SKILL.md in {name}")
+
+    queue = deque(chosen)
+    parent = dict.fromkeys(chosen)
+    edges = []
+    while queue:
+        name = queue.popleft()
+        with (root / name / "SKILL.md").open("rb") as stream:
+            raw = stream.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError(f"{name}/SKILL.md exceeds 2 MiB")
+        for number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+            for match in REF.finditer(line):
+                target, path = match.groups()
+                if path.endswith("."):
+                    path = path[:-1]
+                parts = [target] + path.split("/")
+                for part in parts:
+                    validate(part)
+                if not available(root, [target, "SKILL.md"], names):
+                    issue = "no-skill"
+                else:
+                    if target not in parent:
+                        parent[target] = name
+                        queue.append(target)
+                    if not available(root, parts, names):
+                        issue = "missing-file"
+                    elif mapping.get(target, target) != target:
+                        issue = "renamed"
+                    elif target not in chosen:
+                        issue = "not-selected"
+                    else:
+                        issue = None
+                edges.append(dict(source=name, line=number, target=target, path=path, issue=issue))
+
+    destinations = {}
+    for name in sorted(parent):
+        dest = mapping.get(name, name)
+        destinations.setdefault(dest.casefold(), []).append(name)
+    return dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)),
+                via=parent, references=edges,
+                collisions=[items for items in destinations.values() if len(items) > 1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("skills", nargs="+")
+    parser.add_argument("--rename", action="append", default=[], metavar="OLD=NEW")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    try:
+        report = plan(args.root, args.skills, args.rename)
+    except (ValueError, OSError, RuntimeError) as exc:
+        print("Cannot plan:", ascii(str(exc)), file=sys.stderr)
+        return 2
+    problems = [e for e in report["references"] if e["issue"]]
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print("Candidate additions:", ", ".join(report["candidates"]) or "(none)")
+        for candidate in report["candidates"]:
+            print(" ", candidate, "via", report["via"][candidate])
+        for group in report["collisions"]:
+            print("Destination collision:", ", ".join(group))
+        for edge in problems:
+            print("{source}/SKILL.md:{line} {issue} ../{target}/{path}".format(**edge))
+        print(len(report["references"]), "references,", len(problems), "flagged")
+    return int(bool(problems or report["collisions"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

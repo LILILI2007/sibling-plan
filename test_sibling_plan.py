@@ -1,0 +1,107 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from sibling_plan import LIMIT, plan
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def add(self, name, text=""):
+        folder = self.root / name
+        folder.mkdir()
+        (folder / "SKILL.md").write_bytes(text.encode())
+        return folder
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(Path(__file__).with_name("sibling_plan.py")),
+                               self.root, *args], capture_output=True)
+
+    def test_cycle(self):
+        self.add("a", "\ufeffSee\n[b](../b/SKILL.md#usage)")
+        self.add("b", "Read \x60../c/SKILL.md\x60")
+        self.add("c", "../a/SKILL.md.")
+        result = plan(self.root, ["a"])
+        self.assertEqual(result["via"], {"a": None, "b": "a", "c": "b"})
+        self.assertEqual(result["candidates"], ["b", "c"])
+        self.assertEqual(result["references"][0]["line"], 2)
+        self.assertEqual(len(result["references"]), 3)
+        self.assertEqual(self.cli("a", "b", "c").returncode, 0)
+
+    def test_shortest(self):
+        self.add("a", "../b/SKILL.md ../c/SKILL.md")
+        self.add("b", "../c/SKILL.md")
+        self.add("c")
+        self.assertEqual(plan(self.root, ["a"])["via"]["c"], "a")
+
+    def test_rename(self):
+        self.add("a", "../b/SKILL.md")
+        self.add("b")
+        report = plan(self.root, ["a", "b"], ["b=B2"])
+        self.assertEqual(report["references"][0]["issue"], "renamed")
+
+    def test_collision(self):
+        self.add("a", "../b/SKILL.md")
+        self.add("b")
+        self.assertEqual(plan(self.root, ["a"], ["b=A"])["collisions"], [["a", "b"]])
+
+    def test_nested(self):
+        self.add("a", "../b/data/ok.txt ../b/data/MISSING ../other/guide.md")
+        folder = self.add("b") / "data"
+        folder.mkdir()
+        (folder / "ok.txt").touch()
+        refs = plan(self.root, ["a", "b"])["references"]
+        self.assertEqual([e["issue"] for e in refs], [None, "missing-file", "no-skill"])
+
+    def test_exact_case(self):
+        self.add("a", "../B/SKILL.md")
+        self.add("b")
+        self.assertEqual(plan(self.root, ["a"])["references"][0]["issue"], "no-skill")
+
+    def test_skip(self):
+        self.add("a", "../../b/SKILL.md https://example.org/../c/path ./same/file")
+        self.assertFalse(plan(self.root, ["a"])["references"])
+
+    def test_bad_name(self):
+        self.add("a")
+        for value in ("..", "../x", "/a", "a:b", "b.", "dir\\b"):
+            with self.assertRaises(ValueError):
+                plan(self.root, [value])
+
+    def test_duplicate_rename(self):
+        self.add("a")
+        with self.assertRaises(ValueError):
+            plan(self.root, ["a"], ["a=b", "a=c"])
+
+    def test_unread(self):
+        self.add("a")
+        (self.add("bad") / "SKILL.md").write_bytes(b"\xff")
+        self.assertEqual(self.cli("a").returncode, 0)
+        self.assertEqual(self.cli("bad").returncode, 2)
+
+    def test_limit(self):
+        self.add("a", "x" * (LIMIT + 1))
+        with self.assertRaises(ValueError):
+            plan(self.root, ["a"])
+
+    def test_cli(self):
+        self.add("a", "private note ../b/SKILL.md")
+        self.add("b")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        result = self.cli("a", "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["candidates"], ["b"])
+        self.assertNotIn(b"private note", result.stdout)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        self.assertEqual(self.cli("absent").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
