@@ -24,6 +24,39 @@ class Tests(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(__file__).with_name("sibling_plan.py")),
                                self.root, *args], capture_output=True)
 
+    def test_existing_category(self):
+        self.add("tools")
+        dest = self.root / "installed"
+        category = dest / "Tools"
+        category.mkdir(parents=True)
+        marker = category / "notes"
+        marker.write_bytes(b"keep")
+        result = self.cli("tools", "--destination", dest)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"tools -> tools", result.stdout)
+        self.assertEqual(marker.read_bytes(), b"keep")
+        self.assertEqual(self.cli("tools", "--destination", dest,
+                                  "--rename", "tools=other").returncode, 0)
+
+    def test_candidate_destination(self):
+        self.add("a", "../b/SKILL.md")
+        self.add("b")
+        dest = self.root / "installed"
+        dest.mkdir()
+        (dest / "taken").touch()
+        (dest / "private").mkdir()
+        result = self.cli("a", "--rename", "b=taken", "--destination", dest, "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(b"private", result.stdout)
+        self.assertEqual(json.loads(result.stdout)["occupied"], [
+            {"source": "b", "destination": "taken", "existing": "taken"}])
+
+    def test_destination_must_exist(self):
+        folder = self.add("a")
+        for dest in [folder / "SKILL.md", folder / "absent"]:
+            self.assertEqual(self.cli("a", "--destination", dest).returncode, 2)
+        self.assertFalse((folder / "absent").exists())
+
     def test_cycle(self):
         self.add("a", "\ufeffSee\n[b](../b/SKILL.md#usage)")
         self.add("b", "Read \x60../c/SKILL.md\x60")

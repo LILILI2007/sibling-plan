@@ -40,7 +40,7 @@ def available(root, parts, names):
             return False
 
 
-def plan(root, selected, renames=()):
+def plan(root, selected, renames=(), destination=None):
     root = Path(root).resolve(strict=True)
 
     @lru_cache(maxsize=256)
@@ -95,7 +95,13 @@ def plan(root, selected, renames=()):
     for name in sorted(parent):
         dest = mapping.get(name, name)
         destinations.setdefault(dest.casefold(), []).append(name)
-    return dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)),
+    occupied = []
+    if destination is not None:
+        for existing in sorted(names(Path(destination))):
+            for source in destinations.get(existing.casefold(), ()):
+                occupied.append(dict(source=source, destination=mapping.get(source, source),
+                                     existing=existing))
+    return dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)), occupied=occupied,
                 via=parent, references=edges,
                 collisions=[items for items in destinations.values() if len(items) > 1])
 
@@ -106,9 +112,10 @@ def main():
     parser.add_argument("skills", nargs="+")
     parser.add_argument("--rename", action="append", default=[], metavar="OLD=NEW")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--destination", type=Path, help="Check names in an existing folder")
     args = parser.parse_args()
     try:
-        report = plan(args.root, args.skills, args.rename)
+        report = plan(args.root, args.skills, args.rename, args.destination)
     except (ValueError, OSError, RuntimeError) as exc:
         print("Cannot plan:", ascii(str(exc)), file=sys.stderr)
         return 2
@@ -121,10 +128,14 @@ def main():
             print(" ", candidate, "via", report["via"][candidate])
         for group in report["collisions"]:
             print("Destination collision:", ", ".join(group))
+        for entry in report["occupied"]:
+            print("Occupied: {source} -> {destination} matches {existing!a}".format(**entry))
         for edge in problems:
             print("{source}/SKILL.md:{line} {issue} ../{target}/{path}".format(**edge))
         print(len(report["references"]), "references,", len(problems), "flagged")
-    return int(bool(problems or report["collisions"]))
+        if args.destination is not None:
+            print(len(report["occupied"]), "existing name matches")
+    return int(bool(problems or report["collisions"] or report["occupied"]))
 
 
 if __name__ == "__main__":
