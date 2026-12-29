@@ -1,4 +1,4 @@
-"""Review relative sibling references before copying selected agent skills."""
+"""Review relative sibling references before or after copying selected agent skills."""
 import argparse
 from collections import deque
 from functools import lru_cache
@@ -68,7 +68,37 @@ def declared_folder(lines, source):
     return folder
 
 
-def plan(root, selected, renames=(), destination=None, declared_names=False):
+def same_bytes(source, installed):
+    with source.open("rb") as left, installed.open("rb") as right:
+        while True:
+            data = left.read(65536)
+            if data != right.read(65536):
+                return False
+            if not data:
+                return True
+
+
+def verify(root, installed, destinations, edges, names):
+    installed = Path(installed).resolve(strict=True)
+    if not installed.is_dir():
+        raise ValueError("Installed root must be a directory")
+    expected = {(name, "SKILL.md") for name in destinations}
+    expected.update((edge["target"], edge["path"]) for edge in edges
+                    if edge["issue"] not in ("missing-file", "no-skill"))
+    checks = []
+    for source, relative in sorted(expected):
+        parts = [destinations[source]] + relative.split("/")
+        if not available(installed, parts, names):
+            status = "missing"
+        elif same_bytes(root / source / relative, installed.joinpath(*parts)):
+            status = "ok"
+        else:
+            status = "changed"
+        checks.append(dict(source=source, installed="/".join(parts), status=status))
+    return checks
+
+
+def plan(root, selected, renames=(), destination=None, declared_names=False, installed=None):
     root = Path(root).resolve(strict=True)
 
     @lru_cache(maxsize=256)
@@ -135,10 +165,13 @@ def plan(root, selected, renames=(), destination=None, declared_names=False):
             for source in destinations.get(existing.casefold(), ()):
                 occupied.append(dict(source=source, destination=mapping.get(source, source),
                                      existing=existing))
-    return dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)), occupied=occupied,
+    report = dict(selected=chosen, candidates=sorted(set(parent) - set(chosen)), occupied=occupied,
                 destinations={name: mapping.get(name, name) for name in sorted(parent)},
                 via=parent, references=edges,
                 collisions=[items for items in destinations.values() if len(items) > 1])
+    if installed is not None:
+        report["installed"] = verify(root, installed, report["destinations"], edges, names)
+    return report
 
 
 def main():
@@ -149,14 +182,19 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--declared-names", action="store_true",
                         help="Model folder names from YAML front matter (requires PyYAML)")
-    parser.add_argument("--destination", type=Path, help="Check names in an existing folder")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-installed", type=Path, metavar="DIR",
+                      help="Compare installed skill documents and sibling targets with source")
+    mode.add_argument("--destination", type=Path, help="Check names in an existing folder")
     args = parser.parse_args()
     try:
-        report = plan(args.root, args.skills, args.rename, args.destination, args.declared_names)
+        report = plan(args.root, args.skills, args.rename, args.destination, args.declared_names,
+                      args.verify_installed)
     except (ValueError, OSError, RuntimeError) as exc:
         print("Cannot plan:", ascii(str(exc)), file=sys.stderr)
         return 2
     problems = [e for e in report["references"] if e["issue"]]
+    drift = [item for item in report.get("installed", []) if item["status"] != "ok"]
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -176,7 +214,11 @@ def main():
         print(len(report["references"]), "references,", len(problems), "flagged")
         if args.destination is not None:
             print(len(report["occupied"]), "existing name matches")
-    return int(bool(problems or report["collisions"] or report["occupied"]))
+        if args.verify_installed is not None:
+            for item in drift:
+                print("{status} {installed} (from {source})".format(**item))
+            print(len(report["installed"]), "installed paths checked,", len(drift), "flagged")
+    return int(bool(drift or problems or report["collisions"] or report["occupied"]))
 
 
 if __name__ == "__main__":

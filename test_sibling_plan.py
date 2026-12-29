@@ -168,5 +168,45 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cli("absent").returncode, 2)
 
 
+    def installed_pair(self):
+        import shutil
+        self.add("one", "../two/data.bin ../two/data.bin")
+        (self.add("two") / "data.bin").write_bytes(b"A" * 65536 + b"B")
+        target = self.root / "target"
+        for name in ("one", "two"):
+            shutil.copytree(self.root / name, target / name)
+        return target
+
+    def test_installed(self):
+        target = self.installed_pair()
+        result = self.cli("one", "two", "--verify-installed", target, "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(json.loads(result.stdout)["installed"]), 3)
+
+    def test_mismatch(self):
+        target = self.installed_pair()
+        (target / "two/data.bin").write_bytes(b"A" * 65536 + b"C")
+        (target / "one/SKILL.md").unlink()
+        result = self.cli("one", "two", "--verify-installed", target)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"changed two/data.bin", result.stdout)
+        self.assertIn(b"missing one/SKILL.md", result.stdout)
+
+    def test_destination_mapping(self):
+        target = self.installed_pair()
+        (target / "one").rename(target / "new")
+        self.assertEqual(self.cli("one", "two", "--rename", "one=new",
+                                 "--verify-installed", target).returncode, 0)
+
+    def test_invalid_destination(self):
+        target = self.installed_pair()
+        self.assertEqual(self.cli("one", "--verify-installed", target / "absent").returncode, 2)
+
+    def test_truncated(self):
+        target = self.installed_pair()
+        (target / "two/data.bin").write_bytes(b"A" * 65536)
+        self.assertEqual(self.cli("one", "two", "--verify-installed", target).returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

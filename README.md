@@ -106,10 +106,33 @@ Candidates are also scanned, so the plan covers indirect references.
 Exit 0 means no flagged references, collisions or occupied names, 1 means review, and
 2 means invalid input or incomplete scan.
 
+## Verify a copy
+
+After copying, point `--verify-installed` at the folder containing installed skills.
+List all intended source skills, including dependencies. Try the bundled examples
+with a separate copy of examples in a folder called installed.
+
+```sh
+python sibling_plan.py examples report common --verify-installed installed --json
+```
+
+Each installed row reports a source folder, destination path and status.
+The checker compares every reachable SKILL.md and each distinct existing
+literal sibling target byte by byte. A wrong type, spelling or absent file
+is missing. Different bytes (including line endings) are changed.
+Either finding exits 1. Renames affect the comparison paths but do not
+rewrite references. All planning findings still apply, including not-selected
+for dependencies left out of the command. Use --destination separately
+before installation. No unrelated files are inventoried.
+
+Useful for [incomplete plugin caches](https://github.com/openai/codex/issues/42733).
+Use trusted directories that are stable during the comparison.
+
+
 ## Limits
 
 This models copying whole sibling folders into a flat destination.
-It does not inspect installer behavior, installed contents
+It does not inspect installer behavior
 or ignore rules. It scans literal paths like `../common/data/guide.md`
 in UTF-8 SKILL.md files up to 2 MiB each, including examples, front matter
 and optional links. An occurrence does not prove a required dependency.
