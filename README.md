@@ -123,10 +123,31 @@ is missing. Different bytes (including line endings) are changed.
 Either finding exits 1. Renames affect the comparison paths but do not
 rewrite references. All planning findings still apply, including not-selected
 for dependencies left out of the command. Use --destination separately
-before installation. No unrelated files are inventoried.
+before installation. By default no unrelated files are inventoried.
 
 Useful for [incomplete plugin caches](https://github.com/openai/codex/issues/42733).
 Use trusted directories that are stable during the comparison.
+
+
+## Include internal resources
+
+```sh
+python sibling_plan.py ./skills report common --resources --json
+python sibling_plan.py ./skills report common --resources --verify-installed ./installed
+```
+
+Use this option to catch [helpers missed during import](https://github.com/openai/codex/issues/60955)
+even when no sibling mentions them. It recursively inventories scripts, references
+and assets under each reachable skill, including candidates. JSON lists paths
+and kinds. Source links, Windows reparse points and special files found
+by the inventory cause exit 1 without reading their targets. Review them manually.
+The stricter exit 2 still applies to linked paths encountered when resolving
+SKILL.md files, literal sibling references or installed comparison paths.
+
+With --verify-installed each inventoried regular file is compared once,
+including nested or hidden files. Empty directories, extra installed files
+and permission changes are outside the comparison. The inventory can be large.
+Only share reports after reviewing the names they contain.
 
 
 ## Limits

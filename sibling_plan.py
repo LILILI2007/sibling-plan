@@ -78,13 +78,38 @@ def same_bytes(source, installed):
                 return True
 
 
-def verify(root, installed, destinations, edges, names):
+def inventory(root, destinations, names):
+    rows = []
+    for source in sorted(destinations):
+        folder = root / source
+        pending = [folder / entry for entry in ("scripts", "references", "assets")
+                   if entry in names(folder)]
+        while pending:
+            path = pending.pop()
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0)
+                                            & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                kind = "linked"
+            elif stat.S_ISDIR(info.st_mode):
+                pending.extend(path.iterdir())
+                continue
+            elif stat.S_ISREG(info.st_mode):
+                kind = "file"
+            else:
+                kind = "special"
+            rows.append(dict(source=source, path=path.relative_to(folder).as_posix(), kind=kind))
+    return sorted(rows, key=lambda item: (item["source"], item["path"]))
+
+
+def verify(root, installed, destinations, edges, names, resources):
     installed = Path(installed).resolve(strict=True)
     if not installed.is_dir():
         raise ValueError("Installed root must be a directory")
     expected = {(name, "SKILL.md") for name in destinations}
     expected.update((edge["target"], edge["path"]) for edge in edges
                     if edge["issue"] not in ("missing-file", "no-skill"))
+    expected.update((item["source"], item["path"]) for item in resources
+                    if item["kind"] == "file")
     checks = []
     for source, relative in sorted(expected):
         parts = [destinations[source]] + relative.split("/")
@@ -98,7 +123,8 @@ def verify(root, installed, destinations, edges, names):
     return checks
 
 
-def plan(root, selected, renames=(), destination=None, declared_names=False, installed=None):
+def plan(root, selected, renames=(), destination=None, declared_names=False, installed=None,
+         resources=False):
     root = Path(root).resolve(strict=True)
 
     @lru_cache(maxsize=256)
@@ -169,8 +195,11 @@ def plan(root, selected, renames=(), destination=None, declared_names=False, ins
                 destinations={name: mapping.get(name, name) for name in sorted(parent)},
                 via=parent, references=edges,
                 collisions=[items for items in destinations.values() if len(items) > 1])
+    if resources:
+        report["resources"] = inventory(root, report["destinations"], names)
     if installed is not None:
-        report["installed"] = verify(root, installed, report["destinations"], edges, names)
+        report["installed"] = verify(root, installed, report["destinations"], edges, names,
+                                     report.get("resources", []))
     return report
 
 
@@ -182,6 +211,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--declared-names", action="store_true",
                         help="Model folder names from YAML front matter (requires PyYAML)")
+    parser.add_argument("--resources", action="store_true",
+                        help="Include scripts, references and assets of reachable skills")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify-installed", type=Path, metavar="DIR",
                       help="Compare installed skill documents and sibling targets with source")
@@ -189,12 +220,13 @@ def main():
     args = parser.parse_args()
     try:
         report = plan(args.root, args.skills, args.rename, args.destination, args.declared_names,
-                      args.verify_installed)
+                      args.verify_installed, args.resources)
     except (ValueError, OSError, RuntimeError) as exc:
         print("Cannot plan:", ascii(str(exc)), file=sys.stderr)
         return 2
     problems = [e for e in report["references"] if e["issue"]]
     drift = [item for item in report.get("installed", []) if item["status"] != "ok"]
+    hazards = [item for item in report.get("resources", []) if item["kind"] != "file"]
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -214,11 +246,16 @@ def main():
         print(len(report["references"]), "references,", len(problems), "flagged")
         if args.destination is not None:
             print(len(report["occupied"]), "existing name matches")
+        if args.resources:
+            for item in hazards:
+                print(item["kind"], ascii(item["source"] + "/" + item["path"]))
+            print(len(report["resources"]), "resource entries,", len(hazards), "flagged")
         if args.verify_installed is not None:
             for item in drift:
-                print("{status} {installed} (from {source})".format(**item))
+                print(item["status"], ascii(item["installed"]) if args.resources else
+                      item["installed"], "(from " + item["source"] + ")")
             print(len(report["installed"]), "installed paths checked,", len(drift), "flagged")
-    return int(bool(drift or problems or report["collisions"] or report["occupied"]))
+    return int(bool(hazards or drift or problems or report["collisions"] or report["occupied"]))
 
 
 if __name__ == "__main__":

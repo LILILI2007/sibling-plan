@@ -208,5 +208,41 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cli("one", "two", "--verify-installed", target).returncode, 1)
 
 
+    def test_resources(self):
+        target = self.installed_pair()
+        for folder in ("scripts", "assets", "references"):
+            path = self.root / "two" / folder / "nested"
+            path.mkdir(parents=True)
+            (path / "an example.txt").touch()
+        result = self.cli("one", "two", "--verify-installed", target, "--resources", "--json")
+        self.assertEqual(result.returncode, 1)
+        obj = json.loads(result.stdout)
+        self.assertEqual(len(obj["resources"]), 3)
+        self.assertEqual(sum(r["status"] == "missing" for r in obj["installed"]), 3)
+        self.assertEqual(self.cli("one", "two", "--verify-installed", target).returncode, 0)
+
+    def test_resource_dedup(self):
+        self.add("a", "../b/scripts/run.py")
+        folder = self.add("b") / "scripts"
+        folder.mkdir()
+        (folder / "run.py").touch()
+        report = plan(self.root, ["a", "b"], installed=self.root, resources=True)
+        self.assertEqual(len(report["installed"]), 3)
+        self.assertEqual(len(report["resources"]), 1)
+
+    def test_resource_link(self):
+        from unittest.mock import patch
+        folder = self.add("a") / "scripts"
+        folder.mkdir()
+        with patch("sibling_plan.stat.S_ISLNK", return_value=True):
+            from sibling_plan import inventory
+            rows = inventory(self.root, ["a"], lambda p: {"scripts"})
+        self.assertEqual(rows, [dict(source="a", path="scripts", kind="linked")])
+
+    def test_no_resources(self):
+        self.add("a")
+        self.assertEqual(plan(self.root, ["a"], resources=True)["resources"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
